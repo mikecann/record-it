@@ -31,6 +31,21 @@ final class RecordingSessionTests: XCTestCase {
         XCTAssertNotNil(gate.startTime)
     }
 
+    func testFailedStartupKeepsTheGateClosedAndStopsTheOtherRecorder() async {
+        let camera = RecordingSpy()
+        let gate = RecordingStartGate()
+        let session = RecordingSession(recorders: [camera, FailingStart()], startGate: gate)
+
+        do {
+            try await session.start()
+            XCTFail("The startup error should be reported.")
+        } catch {}
+
+        let cameraCounts = await camera.counts
+        XCTAssertEqual(cameraCounts.stops, 1)
+        XCTAssertNil(gate.startTime)
+    }
+
     func testOneFailingRecorderDoesNotAbandonTheOthersWhileTheyFinalize() async {
         let slow = SlowFinalizer()
         let session = RecordingSession(recorders: [FailingStop(), slow])
@@ -43,6 +58,11 @@ final class RecordingSessionTests: XCTestCase {
         let finalized = await slow.finalizedWithoutCancellation
         XCTAssertTrue(finalized)
     }
+}
+
+private struct FailingStart: CaptureRecording {
+    func start() async throws { throw RecordItError.message("screen failed to start") }
+    func stop() async throws {}
 }
 
 private struct FailingStop: CaptureRecording {

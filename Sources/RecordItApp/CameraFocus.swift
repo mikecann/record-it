@@ -9,6 +9,36 @@ enum CameraFocusSetting: Equatable, Sendable {
     var isAutomatic: Bool { self == .automatic }
 }
 
+enum CameraFocusAdjustment: Equatable, Sendable {
+    case set(CameraFocusSetting)
+    case lockCurrent
+
+    var isAutomatic: Bool { self == .set(.automatic) }
+}
+
+enum CameraRecordingFocus: Equatable, Sendable {
+    case saved(CameraFocusSetting)
+    case lockedAutofocus(Int?)
+
+    func apply(using controls: KiyoFocusControls, waitForAutofocus: () -> Void) throws -> CameraFocusState {
+        switch self {
+        case .saved(let setting):
+            return try controls.apply(setting)
+        case .lockedAutofocus(let position?):
+            return try controls.apply(.manual(position))
+        case .lockedAutofocus(nil):
+            _ = try controls.apply(.automatic)
+            waitForAutofocus()
+            return try controls.adjust(.lockCurrent)
+        }
+    }
+}
+
+struct CameraAutofocusSnapshot {
+    let cameraID: String
+    let position: Int
+}
+
 struct CameraFocusState: Equatable, Sendable {
     let isAutomatic: Bool
     let position: Int
@@ -34,6 +64,8 @@ struct KiyoCameraAddress {
 }
 
 struct KiyoFocusControls {
+    static let autofocusSettlingTime = 0.6
+
     // Standard UVC Camera Terminal controls. The Pro Ultra exposes terminal 1
     // on VideoControl interface 0. See https://github.com/f0ns/kiyo-control.
     enum Control: UInt8 {
@@ -64,25 +96,52 @@ struct KiyoFocusControls {
     }
 
     func apply(_ setting: CameraFocusSetting) throws -> CameraFocusState {
+        try adjust(.set(setting))
+    }
+
+    func restoreAutofocus() throws {
+        guard try read(.autofocus, .current) != 1 else { return }
+        try setAutofocus(true)
+    }
+
+    func adjust(_ adjustment: CameraFocusAdjustment) throws -> CameraFocusState {
         let current = try state()
+        switch adjustment {
+        case .set(let setting): return try apply(setting, from: current)
+        case .lockCurrent:
+            do {
+                return try apply(.manual(current.position), from: current)
+            } catch {
+                if current.isAutomatic { try? restoreAutofocus() }
+                throw error
+            }
+        }
+    }
+
+    private func apply(_ setting: CameraFocusSetting, from current: CameraFocusState) throws -> CameraFocusState {
         switch setting {
         case .automatic:
             guard !current.isAutomatic else { return current }
-            try write(.autofocus, 1)
-            guard try read(.autofocus, .current) == 1 else { throw rejectedSetting }
+            try setAutofocus(true)
             return CameraFocusState(isAutomatic: true, position: current.position, range: current.range)
         case .manual(let requestedPosition):
             let position = min(current.range.upperBound, max(current.range.lowerBound, requestedPosition))
             if current.isAutomatic {
-                try write(.autofocus, 0)
-                guard try read(.autofocus, .current) == 0 else { throw rejectedSetting }
+                try setAutofocus(false)
             }
-            if current.isAutomatic || current.position != position {
+            let positionAfterSwitch = current.isAutomatic ? try read(.position, .current) : current.position
+            if positionAfterSwitch != position {
                 try write(.position, position)
                 guard try read(.position, .current) == position else { throw rejectedSetting }
             }
             return CameraFocusState(isAutomatic: false, position: position, range: current.range)
         }
+    }
+
+    private func setAutofocus(_ enabled: Bool) throws {
+        let value = enabled ? 1 : 0
+        try write(.autofocus, value)
+        guard try read(.autofocus, .current) == value else { throw rejectedSetting }
     }
 
     static func open(cameraID: String) throws -> KiyoFocusControls? {

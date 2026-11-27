@@ -14,10 +14,15 @@ final class RecordingPreferences: ObservableObject {
         static let cameraDelayMilliseconds = "cameraDelayMilliseconds"
         static let showsCameraPreview = "showsCameraPreview"
         static let cameraFocus = "cameraFocus"
+        static let focusLockCameraIDs = "focusLockCameraIDs"
     }
 
     private static let automaticFocusValue = -1
     private let defaults: UserDefaults
+
+    @Published private var focusLockCameraIDs: Set<String> {
+        didSet { defaults.set(focusLockCameraIDs.sorted(), forKey: Key.focusLockCameraIDs) }
+    }
 
     @Published var recordingMode: RecordingMode {
         didSet { defaults.set(recordingMode.rawValue, forKey: Key.recordingMode) }
@@ -93,6 +98,7 @@ final class RecordingPreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        focusLockCameraIDs = Set(defaults.stringArray(forKey: Key.focusLockCameraIDs) ?? [])
         recordingMode = defaults.string(forKey: Key.recordingMode)
             .flatMap(RecordingMode.init(rawValue:)) ?? .both
         selectedEncoderID = defaults.string(forKey: Key.selectedEncoderID) ?? ""
@@ -136,6 +142,30 @@ final class RecordingPreferences: ObservableObject {
         var settings = defaults.dictionary(forKey: Key.cameraFocus) ?? [:]
         settings[cameraID] = value
         defaults.set(settings, forKey: Key.cameraFocus)
+    }
+
+    func locksFocusWhenRecording(cameraID: String) -> Bool {
+        focusLockCameraIDs.contains(cameraID)
+    }
+
+    func setLocksFocusWhenRecording(_ locksFocus: Bool, cameraID: String) {
+        if locksFocus {
+            focusLockCameraIDs.insert(cameraID)
+        } else {
+            focusLockCameraIDs.remove(cameraID)
+        }
+    }
+
+    func cameraFocusForPreview(cameraID: String) -> CameraFocusSetting? {
+        cameraFocus(for: cameraID) ?? (locksFocusWhenRecording(cameraID: cameraID) ? .automatic : nil)
+    }
+
+    func cameraFocusForRecording(cameraID: String, previewPosition: Int?) -> CameraRecordingFocus? {
+        let saved = cameraFocus(for: cameraID)
+        if locksFocusWhenRecording(cameraID: cameraID), saved?.isAutomatic != false {
+            return .lockedAutofocus(previewPosition)
+        }
+        return saved.map(CameraRecordingFocus.saved)
     }
 
     func reconcileEncoderSelection(in encoders: [HardwareVideoEncoder]) {

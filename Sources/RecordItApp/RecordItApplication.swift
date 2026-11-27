@@ -10,12 +10,12 @@ final class RecordItAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let recordingModel, recordingModel.isRecording else {
+        guard let recordingModel, recordingModel.isRecording || recordingModel.isBusy else {
             return .terminateNow
         }
 
         Task {
-            await recordingModel.stopRecording(revealInFinder: false)
+            await recordingModel.finishRecordingBeforeQuit()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -65,7 +65,7 @@ struct RecordItView: View {
         .task(id: previewCameraID) {
             if let previewCameraID {
                 await cameraPreview.show(cameraID: previewCameraID)
-            } else {
+            } else if !isChangingRecording {
                 await cameraPreview.hide()
             }
         }
@@ -126,7 +126,8 @@ struct RecordItView: View {
                         isChangingCapture: isChangingRecording || model.isBusy || model.isRecording
                     ),
                     previewModel: cameraPreview.model,
-                    recordingLayer: model.recordingCameraPreview
+                    recordingLayer: model.recordingCameraPreview,
+                    retryPreview: cameraPreview.retry
                 )
                 .frame(minWidth: 200, idealWidth: 720, maxWidth: .infinity, maxHeight: .infinity)
 
@@ -158,7 +159,7 @@ struct RecordItView: View {
                             captureMode
                             configuration
                             if let previewModel = cameraPreview.model, preferences.showsCameraPreview {
-                                CameraFocusControlsView(model: previewModel)
+                                CameraFocusControlsView(model: previewModel, preferences: preferences)
                             }
                         }
                         .disabled(isChangingRecording)
@@ -761,9 +762,13 @@ struct RecordItView: View {
             isChangingRecording = true
             Task {
                 defer { isChangingRecording = false }
-                // Release the idle session before the recorder opens the camera.
-                if !model.isRecording { await cameraPreview.hide() }
-                await model.toggleRecording()
+                if model.isRecording {
+                    await model.stopRecording()
+                } else {
+                    let cameraID = model.mode.capturesCamera ? model.selectedCamera?.id : nil
+                    let snapshot = await cameraPreview.prepareForRecording(cameraID: cameraID)
+                    await model.startRecording(autofocusSnapshot: snapshot)
+                }
             }
         } label: {
             HStack(spacing: 8) {

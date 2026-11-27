@@ -226,14 +226,6 @@ final class RecordingViewModel: ObservableObject {
         statusMessage = displays.isEmpty ? "No displays found" : "Ready to record"
     }
 
-    func toggleRecording() async {
-        if isRecording {
-            await stopRecording()
-        } else {
-            await startRecording()
-        }
-    }
-
     func resetFileName(at date: Date = Date(), timeZone: TimeZone = .current) {
         fileName = defaultRecordingBaseName(startedAt: date, timeZone: timeZone)
     }
@@ -267,7 +259,7 @@ final class RecordingViewModel: ObservableObject {
         }
     }
 
-    func startRecording() async {
+    func startRecording(autofocusSnapshot: CameraAutofocusSnapshot? = nil) async {
         guard
             canRecord,
             let destination = selectedDestination,
@@ -313,9 +305,12 @@ final class RecordingViewModel: ObservableObject {
             )
             var recorders: [any CaptureRecording] = []
             var cameraRecorder: CameraRecorder?
-            let cameraFocus = mode.capturesCamera
-                ? selectedCamera.flatMap { preferences.cameraFocus(for: $0.id) }
-                : nil
+            let cameraFocus = mode.capturesCamera ? selectedCamera.flatMap { camera in
+                preferences.cameraFocusForRecording(
+                    cameraID: camera.id,
+                    previewPosition: autofocusSnapshot?.cameraID == camera.id ? autofocusSnapshot?.position : nil
+                )
+            } : nil
             // Hold the first recorded frames until the camera has applied the saved focus.
             let startGate = mode == .both || cameraFocus != nil ? RecordingStartGate() : nil
             var recoveryAudio: RecoveryAudioRecording?
@@ -495,6 +490,13 @@ final class RecordingViewModel: ObservableObject {
             NSWorkspace.shared.activateFileViewerSelecting(completedURLs + [reportURL].compactMap { $0 })
         }
         isBusy = false
+    }
+
+    func finishRecordingBeforeQuit() async {
+        if isBusy {
+            for await _ in $isBusy.filter({ !$0 }).values { break }
+        }
+        if isRecording { await stopRecording(revealInFinder: false) }
     }
 
     /// Keeps the take running and makes the problem impossible to miss. The

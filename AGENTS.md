@@ -81,6 +81,10 @@ later rebuilds keep the grant.
   layer attached to the recorder's session before capture starts. The idle
   camera session returns after the take. **Hide Preview** / **Show Preview**
   persist in `UserDefaults` and also control visibility for the next take.
+- On the Kiyo Pro Ultra, turning off **Autofocus** reads the live lens
+  position and holds it. **Lock focus when recording** is available with
+  autofocus on. It uses the last live preview position when available and
+  restores autofocus after the take or a startup failure.
 - The file name field defaults to the timestamp prefix, accepts an override
   without `.mov`, and resets to a fresh timestamp after every recording.
 - The selected Screen, Camera, Both, or Audio recording mode persists in `UserDefaults`

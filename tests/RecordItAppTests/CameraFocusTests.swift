@@ -2,6 +2,93 @@ import XCTest
 @testable import RecordItApp
 
 final class CameraFocusTests: XCTestCase {
+    func testLockUsesTheLiveAutofocusPositionBeforeFirmwareMovesTheLens() throws {
+        let camera = FakeFocusCamera()
+        camera.position = 139
+        camera.positionAfterDisablingAutofocus = 80
+
+        let result = try camera.controls.adjust(.lockCurrent)
+
+        XCTAssertEqual(result.setting, .manual(139))
+        XCTAssertEqual(camera.writes, [
+            .init(control: .autofocus, value: 0),
+            .init(control: .position, value: 139)
+        ])
+    }
+
+    func testLockLeavesTheLensAloneWhenDisablingAutofocusAlreadyHoldsItsPosition() throws {
+        let camera = FakeFocusCamera()
+        XCTAssertEqual(try camera.controls.adjust(.lockCurrent).setting, .manual(118))
+        XCTAssertEqual(camera.writes, [.init(control: .autofocus, value: 0)])
+    }
+
+    func testLockRestoresAutofocusIfTheCameraRejectsThePosition() {
+        let camera = FakeFocusCamera()
+        camera.positionAfterDisablingAutofocus = 80
+        camera.acceptsPositionWrites = false
+
+        XCTAssertThrowsError(try camera.controls.adjust(.lockCurrent))
+        XCTAssertEqual(camera.autofocus, 1)
+    }
+
+    func testAutofocusRestorationDoesNotDependOnReadingLensPosition() throws {
+        let camera = FakeFocusCamera()
+        camera.autofocus = 0
+        camera.canReadPosition = false
+        try camera.controls.restoreAutofocus()
+        XCTAssertEqual(camera.autofocus, 1)
+    }
+
+    func testHiddenPreviewAllowsAutofocusToRunBeforeReadingThePosition() throws {
+        let camera = FakeFocusCamera()
+        camera.autofocus = 0
+        let result = try CameraRecordingFocus.lockedAutofocus(nil).apply(using: camera.controls) {
+            XCTAssertEqual(camera.autofocus, 1)
+            camera.position = 139
+        }
+        XCTAssertEqual(result.setting, .manual(139))
+    }
+
+    func testRecordingWithPreviewPositionDoesNotWaitForAutofocusAgain() throws {
+        let camera = FakeFocusCamera()
+        let result = try CameraRecordingFocus.lockedAutofocus(139).apply(using: camera.controls) {
+            XCTFail("The preview already established focus")
+        }
+        XCTAssertEqual(result.setting, .manual(139))
+        XCTAssertEqual(try camera.controls.apply(.automatic).setting, .automatic)
+    }
+
+    func testRecordingFocusUsesSnapshotAndManualFocusTakesPrecedence() throws {
+        let suite = "RecordIt.CameraFocusTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = RecordingPreferences(defaults: defaults)
+        XCTAssertNil(preferences.cameraFocusForRecording(cameraID: "kiyo", previewPosition: nil))
+        preferences.setLocksFocusWhenRecording(true, cameraID: "kiyo")
+        preferences.setCameraFocus(.automatic, for: "kiyo")
+        let reloaded = RecordingPreferences(defaults: defaults)
+        XCTAssertTrue(reloaded.locksFocusWhenRecording(cameraID: "kiyo"))
+        XCTAssertFalse(reloaded.locksFocusWhenRecording(cameraID: "other"))
+        XCTAssertEqual(reloaded.cameraFocusForRecording(cameraID: "kiyo", previewPosition: 139), .lockedAutofocus(139))
+        XCTAssertEqual(reloaded.cameraFocusForRecording(cameraID: "kiyo", previewPosition: nil), .lockedAutofocus(nil))
+        reloaded.setCameraFocus(.manual(118), for: "kiyo")
+        XCTAssertEqual(reloaded.cameraFocusForRecording(cameraID: "kiyo", previewPosition: 139), .saved(.manual(118)))
+    }
+
+    func testTurningRecordingLockOffDoesNotCreateAPermanentFocusOverride() throws {
+        let suite = "RecordIt.CameraFocusTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = RecordingPreferences(defaults: defaults)
+        preferences.setLocksFocusWhenRecording(true, cameraID: "kiyo")
+        XCTAssertEqual(preferences.cameraFocusForPreview(cameraID: "kiyo"), .automatic)
+        preferences.setLocksFocusWhenRecording(false, cameraID: "kiyo")
+
+        XCTAssertNil(preferences.cameraFocus(for: "kiyo"))
+        XCTAssertNil(preferences.cameraFocusForPreview(cameraID: "kiyo"))
+        XCTAssertNil(preferences.cameraFocusForRecording(cameraID: "kiyo", previewPosition: nil))
+    }
+
     func testUSBAddressIdentifiesOnlyTheSelectedKiyoProUltra() {
         XCTAssertEqual(KiyoCameraAddress(cameraID: "0x221330015320e08")?.locationID, 0x02213300)
         XCTAssertEqual(KiyoCameraAddress(cameraID: "0x1410000015320E08")?.locationID, 0x14100000)
@@ -76,26 +163,35 @@ private final class FakeFocusCamera {
 
     var autofocus = 1
     var position = 118
+    var positionAfterDisablingAutofocus: Int?
     var acceptsFocusWrites = true
+    var acceptsPositionWrites = true
+    var canReadPosition = true
     var writes: [Write] = []
 
     var controls: KiyoFocusControls {
         KiyoFocusControls { control, request in
             switch (control, request) {
-            case (.autofocus, .current): self.autofocus
-            case (.position, .current): self.position
-            case (.position, .minimum): 1
-            case (.position, .maximum): 450
+            case (.autofocus, .current): return self.autofocus
+            case (.position, .current):
+                if !self.canReadPosition { throw CocoaError(.featureUnsupported) }
+                return self.position
+            case (.position, .minimum): return 1
+            case (.position, .maximum): return 450
             default: throw CocoaError(.featureUnsupported)
             }
         } write: { control, value in
             self.writes.append(Write(control: control, value: value))
             guard self.acceptsFocusWrites else { return }
             switch control {
-            case .autofocus: self.autofocus = value
+            case .autofocus:
+                self.autofocus = value
+                if value == 0, let position = self.positionAfterDisablingAutofocus {
+                    self.position = position
+                }
             case .position:
                 XCTAssertEqual(self.autofocus, 0)
-                self.position = value
+                if self.acceptsPositionWrites { self.position = value }
             }
         }
     }

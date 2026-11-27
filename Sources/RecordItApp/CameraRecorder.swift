@@ -9,7 +9,8 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let encoderConfiguration: EncoderConfiguration
     private let startGate: RecordingStartGate?
     private let cameraDelay: CMTime
-    private let focus: CameraFocusSetting?
+    private let focus: CameraRecordingFocus?
+    private var needsAutofocusRestoration = false
     private let onProblem: (@Sendable (Error) -> Void)?
     private let onTelemetry: (@Sendable (RecordingTelemetry) -> Void)?
     let previewLayer: AVCaptureVideoPreviewLayer?
@@ -57,7 +58,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         encoderConfiguration: EncoderConfiguration,
         startGate: RecordingStartGate? = nil,
         cameraDelay: CMTime = .zero,
-        focus: CameraFocusSetting? = nil,
+        focus: CameraRecordingFocus? = nil,
         showsPreview: Bool = false,
         onProblem: (@Sendable (Error) -> Void)? = nil,
         onTelemetry: (@Sendable (RecordingTelemetry) -> Void)? = nil
@@ -91,16 +92,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                     try coreAudioHealthMonitor?.start()
                     sessionFailureMonitor.start()
                     captureSession.startRunning()
-                    if let focus {
-                        do {
-                            guard let controls = try KiyoFocusControls.open(cameraID: camera.id) else {
-                                throw RecordItError.message("The selected camera has no focus controls.")
-                            }
-                            _ = try controls.apply(focus)
-                        } catch {
-                            throw RecordItError.message("Couldn’t set camera focus for recording. \(error.localizedDescription)")
-                        }
-                    }
+                    try configureFocusForRecording()
                     startHealthMonitor()
                     RecordingDiagnostics.shared.log(
                         "camera.start device=\(camera.name) output=\(camera.width)x\(camera.height) "
@@ -122,6 +114,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                     sessionFailureMonitor.stop()
                     coreAudioHealthMonitor?.stop()
                     if captureSession.isRunning { captureSession.stopRunning() }
+                    restoreAutofocus()
                     previewLayer?.session = nil
                     releaseDeviceConfigurationLock()
                     continuation.resume(throwing: error)
@@ -143,6 +136,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 if captureSession.isRunning {
                     captureSession.stopRunning()
                 }
+                restoreAutofocus()
                 previewLayer?.session = nil
                 releaseDeviceConfigurationLock()
                 continuation.resume()
@@ -158,6 +152,38 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             throw error
         }
         RecordingDiagnostics.shared.log("camera.stop error=none")
+    }
+
+    private func configureFocusForRecording() throws {
+        guard let focus else { return }
+        do {
+            guard let controls = try KiyoFocusControls.open(cameraID: camera.id) else {
+                throw RecordItError.message("The selected camera has no focus controls.")
+            }
+            if case .lockedAutofocus = focus { needsAutofocusRestoration = true }
+            let applied = try focus.apply(using: controls) {
+                // When the preview was hidden, autofocus starts with the recording stream.
+                Thread.sleep(forTimeInterval: KiyoFocusControls.autofocusSettlingTime)
+            }
+            if case .lockedAutofocus = focus {
+                RecordingDiagnostics.shared.log("camera.focus.locked position=\(applied.position)")
+            }
+        } catch {
+            throw RecordItError.message("Couldn’t set camera focus for recording. \(error.localizedDescription)")
+        }
+    }
+
+    private func restoreAutofocus() {
+        guard needsAutofocusRestoration else { return }
+        do {
+            // Look it up again in case the USB camera reconnected during the take.
+            guard let controls = try KiyoFocusControls.open(cameraID: camera.id) else { return }
+            try controls.restoreAutofocus()
+            needsAutofocusRestoration = false
+            RecordingDiagnostics.shared.log("camera.focus.autofocus restored")
+        } catch {
+            RecordingDiagnostics.shared.log("camera.focus.restore error=\(error.localizedDescription)")
+        }
     }
 
     func captureOutput(

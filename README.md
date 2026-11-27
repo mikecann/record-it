@@ -59,9 +59,10 @@ output project, then start recording. For screen capture you can choose a whole
 display or one window. Stop the take to finalize the files and reveal them in
 Finder. In **Camera** and **Both**, the camera stays visible in the center of
 the preview pane before and during a take. Drag the window edge to resize it or
-drag the divider to adjust the settings pane. With a Razer Kiyo Pro Ultra, turn
-off **Autofocus** in the sidebar and drag the **Focus** slider. Record It
-remembers the setting and uses it for recording.
+drag the divider to adjust the settings pane. With a Razer Kiyo Pro Ultra,
+turning off **Autofocus** keeps the current focus and lets you adjust it with the
+**Focus** slider. With autofocus on, enable **Lock focus when recording** to
+hold focus for the take. Autofocus resumes when the take ends.
 
 I have a few defaults for my setup: projects under `~/dev/convex/convex-videos`,
 a `PA27JCV` display and a `Yeti` microphone. Choose your own devices in the app;

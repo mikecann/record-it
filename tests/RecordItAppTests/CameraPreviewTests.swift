@@ -201,15 +201,54 @@ final class CameraPreviewTests: XCTestCase {
         await model.start()
         XCTAssertEqual(model.focus?.setting, .manual(180))
 
-        model.setFocus(.manual(200))
-        model.setFocus(.manual(210))
-        XCTAssertEqual(model.pendingFocus, .manual(210))
+        model.setFocus(.set(.manual(200)))
+        model.setFocus(.set(.manual(210)))
+        XCTAssertEqual(model.pendingFocus, .set(.manual(210)))
         await model.stop()
 
         XCTAssertEqual(controller.focusSettings, [.manual(180), .manual(210)])
         XCTAssertEqual(controller.focusAtStop, .manual(210))
         XCTAssertEqual(preferences.cameraFocus(for: "razer"), .manual(210))
         XCTAssertNil(model.pendingFocus)
+    }
+
+    func testRecordingSnapshotsTheLiveFocusBeforeStoppingThePreview() async throws {
+        let suite = "RecordIt.CameraPreviewTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = RecordingPreferences(defaults: defaults)
+        preferences.setLocksFocusWhenRecording(true, cameraID: "razer")
+        let controller = FakeCameraPreviewSessionController()
+        controller.focusState = CameraFocusState(isAutomatic: true, position: 118, range: 1...450)
+        let preview = InlineCameraPreviewController(preferences: preferences, makeSessionController: { controller })
+        let openingTime = ContinuousClock.now
+        await preview.show(cameraID: "razer")
+        controller.focusState = CameraFocusState(isAutomatic: true, position: 139, range: 1...450)
+        controller.stopClearsFocus = true
+
+        let snapshot = await preview.prepareForRecording(cameraID: "razer")
+
+        XCTAssertEqual(snapshot?.cameraID, "razer")
+        XCTAssertEqual(snapshot?.position, 139)
+        XCTAssertGreaterThanOrEqual(openingTime.duration(to: .now), .seconds(KiyoFocusControls.autofocusSettlingTime))
+        XCTAssertNil(preview.model)
+        XCTAssertEqual(controller.stopCallCount, 1)
+        XCTAssertNil(preferences.cameraFocus(for: "razer"))
+    }
+
+    func testRetryDoesNotReopenAPreviewAlreadyReleasedForRecording() async throws {
+        let controller = FakeCameraPreviewSessionController()
+        controller.startError = RecordItError.message("Camera unavailable")
+        let preview = InlineCameraPreviewController(makeSessionController: { controller })
+        await preview.show(cameraID: "razer")
+        let failedModel = try XCTUnwrap(preview.model)
+        _ = await preview.prepareForRecording(cameraID: "razer")
+        controller.startError = nil
+
+        await preview.retry(failedModel)
+
+        XCTAssertEqual(controller.startedCameraIDs, ["razer"])
+        XCTAssertNil(preview.model)
     }
 
     func testPreviewCanKeepRunningWhenRestoringFocusFails() async throws {
@@ -252,6 +291,7 @@ private final class FakeCameraPreviewSessionController: CameraPreviewSessionCont
     var focusWriteError: Error?
     var focusSettings: [CameraFocusSetting] = []
     var focusAtStop: CameraFocusSetting?
+    var stopClearsFocus = false
 
     func start(cameraID: String) async throws {
         startedCameraIDs.append(cameraID)
@@ -261,10 +301,16 @@ private final class FakeCameraPreviewSessionController: CameraPreviewSessionCont
     func stop() async {
         stopCallCount += 1
         focusAtStop = focusState?.setting
+        if stopClearsFocus { focusState = nil }
     }
 
-    func focus(cameraID: String, setting: CameraFocusSetting?) async throws -> CameraFocusState? {
-        if let setting, let current = focusState {
+    func focus(cameraID: String, adjustment: CameraFocusAdjustment?) async throws -> CameraFocusState? {
+        if let adjustment, let current = focusState {
+            let setting: CameraFocusSetting
+            switch adjustment {
+            case .set(let requested): setting = requested
+            case .lockCurrent: setting = .manual(current.position)
+            }
             focusSettings.append(setting)
             if let focusWriteError { throw focusWriteError }
             switch setting {
