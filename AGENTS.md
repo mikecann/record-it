@@ -74,12 +74,13 @@ later rebuilds keep the grant.
   Static screens are not stalls; the user chooses whether to keep recording or stop.
 - The first 4K/30-capable camera is selected by default. On this machine that is
   `Razer Kiyo Pro Ultra`.
-- In Camera and Both modes the selected camera shows uncropped at 16:9 to the
-  right of the settings, inside the main window (not a separate window). It
-  comes up by itself and captures no audio and writes no file. Changing camera
-  switches it. **Start Recording** stops the preview session first so the
-  recorder gets the camera, and the preview returns after the take.
-  **Hide Preview** / **Preview** turn it off and on, persisted in `UserDefaults`.
+- In Camera and Both modes the selected camera is centered and aspect-fit in a
+  resizable preview pane. The scrollable settings and recording dashboard are
+  in the sidebar, with Start and Stop pinned at the bottom. The idle session
+  captures no audio and writes no file. A take briefly switches the pane to a
+  layer attached to the recorder's session before capture starts. The idle
+  camera session returns after the take. **Hide Preview** / **Show Preview**
+  persist in `UserDefaults` and also control visibility for the next take.
 - The file name field defaults to the timestamp prefix, accepts an override
   without `.mov`, and resets to a fresh timestamp after every recording.
 - The selected Screen, Camera, Both, or Audio recording mode persists in `UserDefaults`

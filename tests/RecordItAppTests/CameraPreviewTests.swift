@@ -5,6 +5,48 @@ import XCTest
 
 @MainActor
 final class CameraPreviewTests: XCTestCase {
+    func testRecordingCameraTakesOverTheCanvasDuringTheHandoff() {
+        XCTAssertEqual(cameraCanvasSource(
+            showsPreview: true, hasCamera: true, hasRecordingPreview: false, isChangingCapture: true
+        ), .waiting)
+        XCTAssertEqual(cameraCanvasSource(
+            showsPreview: true, hasCamera: true, hasRecordingPreview: true, isChangingCapture: true
+        ), .recording)
+        XCTAssertEqual(cameraCanvasSource(
+            showsPreview: true, hasCamera: true, hasRecordingPreview: false, isChangingCapture: false
+        ), .preview)
+    }
+
+    func testHiddenPreviewAndMissingCameraHaveTheirOwnCanvasStates() {
+        XCTAssertEqual(cameraCanvasSource(
+            showsPreview: false, hasCamera: true, hasRecordingPreview: true, isChangingCapture: false
+        ), .hidden)
+        XCTAssertEqual(cameraCanvasSource(
+            showsPreview: true, hasCamera: false, hasRecordingPreview: false, isChangingCapture: false
+        ), .unavailable)
+    }
+
+    func testPreviewHostResizesTheLayerAndReplacesItWithoutRetainingTheOldOne() {
+        let surface = CameraPreviewNSView()
+        let idle = AVCaptureVideoPreviewLayer()
+        let recording = AVCaptureVideoPreviewLayer()
+        surface.setPreviewLayer(idle)
+        surface.frame = NSRect(x: 0, y: 0, width: 590, height: 310)
+        surface.layout()
+        XCTAssertEqual(idle.frame, surface.bounds)
+        XCTAssertEqual(idle.videoGravity, .resizeAspect)
+
+        surface.setPreviewLayer(recording)
+        XCTAssertNil(idle.superlayer)
+        XCTAssertEqual(recording.frame, surface.bounds)
+        surface.frame.size = NSSize(width: 340, height: 520)
+        surface.layout()
+        XCTAssertEqual(recording.frame, surface.bounds)
+
+        surface.setPreviewLayer(nil)
+        XCTAssertNil(recording.superlayer)
+    }
+
     func testPreviewAppliesThePreferredCameraFormatAfterAddingTheInput() {
         var configurationSteps: [String] = []
 
@@ -202,7 +244,7 @@ private final class FakeCameraPreviewSessionFactory {
 }
 
 private final class FakeCameraPreviewSessionController: CameraPreviewSessionControlling {
-    let session = AVCaptureSession()
+    let previewLayer = AVCaptureVideoPreviewLayer()
     var startedCameraIDs: [String] = []
     var stopCallCount = 0
     var startError: Error?

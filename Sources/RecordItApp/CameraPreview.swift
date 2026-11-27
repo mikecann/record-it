@@ -3,7 +3,7 @@ import AVFoundation
 import SwiftUI
 
 protocol CameraPreviewSessionControlling: AnyObject {
-    var session: AVCaptureSession { get }
+    var previewLayer: AVCaptureVideoPreviewLayer { get }
 
     func start(cameraID: String) async throws
     func stop() async
@@ -42,7 +42,7 @@ final class CameraPreviewModel: ObservableObject {
         self.controller = controller
     }
 
-    var session: AVCaptureSession { controller.session }
+    var previewLayer: AVCaptureVideoPreviewLayer { controller.previewLayer }
 
     func start() async {
         guard state != .running, state != .starting else { return }
@@ -115,7 +115,8 @@ final class CameraPreviewModel: ObservableObject {
 }
 
 final class SystemCameraPreviewSessionController: CameraPreviewSessionControlling, @unchecked Sendable {
-    let session = AVCaptureSession()
+    let previewLayer = AVCaptureVideoPreviewLayer()
+    private let session = AVCaptureSession()
 
     private let sessionQueue = DispatchQueue(label: "com.mikerosoft.record-it.camera-preview")
     private var configurationLockedDevice: AVCaptureDevice?
@@ -133,6 +134,7 @@ final class SystemCameraPreviewSessionController: CameraPreviewSessionControllin
                     // Reapply the exact format every time the preview opens. Another
                     // camera app may have changed the device format since the last run.
                     try configureSession(cameraID: cameraID)
+                    previewLayer.session = session
                     if !session.isRunning {
                         session.startRunning()
                     }
@@ -155,6 +157,7 @@ final class SystemCameraPreviewSessionController: CameraPreviewSessionControllin
                     }
                     continuation.resume()
                 } catch {
+                    previewLayer.session = nil
                     releaseDeviceConfigurationLock()
                     continuation.resume(throwing: error)
                 }
@@ -168,6 +171,7 @@ final class SystemCameraPreviewSessionController: CameraPreviewSessionControllin
                 if session.isRunning {
                     session.stopRunning()
                 }
+                previewLayer.session = nil
                 releaseDeviceConfigurationLock()
                 continuation.resume()
             }
@@ -306,63 +310,107 @@ final class InlineCameraPreviewController: ObservableObject {
     }
 }
 
+enum CameraCanvasSource: Equatable {
+    case hidden
+    case unavailable
+    case waiting
+    case preview
+    case recording
+}
+
+func cameraCanvasSource(
+    showsPreview: Bool,
+    hasCamera: Bool,
+    hasRecordingPreview: Bool,
+    isChangingCapture: Bool
+) -> CameraCanvasSource {
+    guard showsPreview else { return .hidden }
+    if hasRecordingPreview { return .recording }
+    if isChangingCapture { return .waiting }
+    return hasCamera ? .preview : .unavailable
+}
+
 @MainActor
-struct InlineCameraPreviewPanel: View {
-    let cameraName: String
+struct CameraCanvas: View {
+    let source: CameraCanvasSource
+    let previewModel: CameraPreviewModel?
+    let recordingLayer: AVCaptureVideoPreviewLayer?
+
+    var body: some View {
+        ZStack {
+            CameraPreviewSurface(previewLayer: visibleLayer)
+                .accessibilityLabel(source == .recording ? "Camera preview while recording" : "Camera preview")
+
+            switch source {
+            case .hidden:
+                Label("Camera preview is hidden", systemImage: "video.slash")
+            case .unavailable:
+                Label("No camera selected", systemImage: "video.slash")
+            case .waiting:
+                ProgressView()
+                    .accessibilityLabel("Switching camera preview")
+            case .preview:
+                if let previewModel {
+                    CameraPreviewStatus(model: previewModel)
+                } else {
+                    ProgressView("Starting camera…")
+                }
+            case .recording:
+                EmptyView()
+            }
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black)
+    }
+
+    private var visibleLayer: AVCaptureVideoPreviewLayer? {
+        switch source {
+        case .preview: previewModel?.previewLayer
+        case .recording: recordingLayer
+        case .hidden, .unavailable, .waiting: nil
+        }
+    }
+}
+
+@MainActor
+private struct CameraPreviewStatus: View {
     @ObservedObject var model: CameraPreviewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                CameraPreviewSurface(session: model.session)
-                    .accessibilityLabel("Live camera preview for \(cameraName)")
-
-                switch model.state {
-                case .idle, .starting:
-                    ProgressView("Starting camera…")
-                        .padding(16)
-                        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
-                case .failed(let message):
-                    VStack(spacing: 12) {
-                        Image(systemName: "video.slash.fill")
-                            .font(.system(size: 30))
-                        Text(message)
-                            .multilineTextAlignment(.center)
-                        Button("Try Again") {
-                            Task { await model.start() }
-                        }
-                    }
-                    .frame(maxWidth: 360)
-                    .padding(22)
-                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 12))
-                case .running, .stopping:
-                    EmptyView()
+        switch model.state {
+        case .idle, .starting:
+            ProgressView("Starting camera…")
+        case .failed(let message):
+            VStack(spacing: 12) {
+                Image(systemName: "video.slash")
+                Text(message)
+                    .multilineTextAlignment(.center)
+                Button("Try Again") {
+                    Task { await model.start() }
                 }
             }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.black)
-            // Size from the full window width. Without the fixed vertical size
-            // the Grid row proposes almost no height and the picture shrinks.
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .fixedSize(horizontal: false, vertical: true)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(maxWidth: 320)
+            .padding(20)
+        case .running, .stopping:
+            EmptyView()
+        }
+    }
+}
 
-            HStack(spacing: 6) {
-                previewStatus
-                Text("Preview only. Nothing is being recorded.")
-                    .foregroundStyle(.secondary)
-            }
-            .font(.caption)
+@MainActor
+struct CameraFocusControlsView: View {
+    @ObservedObject var model: CameraPreviewModel
 
-            if model.state == .running, let focus = model.focus {
-                focusControls(focus)
-            }
-            if let error = model.focusError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+    var body: some View {
+        if model.state == .running, let focus = model.focus {
+            focusControls(focus)
+        }
+        if let error = model.focusError {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -388,51 +436,32 @@ struct InlineCameraPreviewPanel: View {
             .disabled(isAutomatic)
         }
     }
-
-    @ViewBuilder
-    private var previewStatus: some View {
-        switch model.state {
-        case .running:
-            Label("Live", systemImage: "circle.fill")
-                .foregroundStyle(.green)
-        case .failed:
-            Label("Unavailable", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-        case .idle, .starting, .stopping:
-            ProgressView()
-                .controlSize(.mini)
-        }
-    }
 }
 
 private struct CameraPreviewSurface: NSViewRepresentable {
-    let session: AVCaptureSession
+    let previewLayer: AVCaptureVideoPreviewLayer?
 
     func makeNSView(context: Context) -> CameraPreviewNSView {
-        CameraPreviewNSView(session: session)
+        CameraPreviewNSView()
     }
 
     func updateNSView(_ nsView: CameraPreviewNSView, context: Context) {
-        nsView.session = session
+        nsView.setPreviewLayer(previewLayer)
+    }
+
+    static func dismantleNSView(_ nsView: CameraPreviewNSView, coordinator: ()) {
+        nsView.setPreviewLayer(nil)
     }
 }
 
-private final class CameraPreviewNSView: NSView {
-    private let previewLayer = AVCaptureVideoPreviewLayer()
+final class CameraPreviewNSView: NSView {
+    private var previewLayer: AVCaptureVideoPreviewLayer?
 
-    var session: AVCaptureSession? {
-        get { previewLayer.session }
-        set { previewLayer.session = newValue }
-    }
-
-    init(session: AVCaptureSession) {
+    init() {
         super.init(frame: .zero)
         wantsLayer = true
         layer = CALayer()
         layer?.backgroundColor = NSColor.black.cgColor
-        previewLayer.session = session
-        previewLayer.videoGravity = .resizeAspect
-        layer?.addSublayer(previewLayer)
     }
 
     @available(*, unavailable)
@@ -440,9 +469,27 @@ private final class CameraPreviewNSView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func setPreviewLayer(_ nextLayer: AVCaptureVideoPreviewLayer?) {
+        guard previewLayer !== nextLayer else { return }
+        previewLayer?.removeFromSuperlayer()
+        previewLayer = nextLayer
+        if let nextLayer {
+            nextLayer.videoGravity = .resizeAspect
+            layer?.addSublayer(nextLayer)
+            updatePreviewFrame()
+        }
+    }
+
     override func layout() {
         super.layout()
-        previewLayer.frame = bounds
+        updatePreviewFrame()
+    }
+
+    private func updatePreviewFrame() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        previewLayer?.frame = bounds
+        CATransaction.commit()
     }
 }
 

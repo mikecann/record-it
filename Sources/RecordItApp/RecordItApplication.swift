@@ -29,15 +29,15 @@ struct RecordItApplication: App {
     @StateObject private var model = RecordingViewModel()
 
     var body: some Scene {
-        WindowGroup("Record It") {
+        Window("Record It", id: "recorder") {
             RecordItView(model: model)
                 .onAppear {
                     appDelegate.recordingModel = model
                     NSApplication.shared.activate(ignoringOtherApps: true)
                 }
         }
-        .defaultSize(width: 580, height: 720)
-        .windowResizability(.contentSize)
+        .defaultSize(width: 1160, height: 710)
+        .windowResizability(.contentMinSize)
     }
 }
 
@@ -57,32 +57,8 @@ struct RecordItView: View {
     }
 
     var body: some View {
-        // The preview sits to the right of the settings so opening it widens
-        // the window instead of pushing the settings and Start button down.
-        HStack(alignment: .top, spacing: 26) {
-            VStack(alignment: .leading, spacing: 22) {
-                header
-                if shouldShowRecordingDashboard(isRecording: model.isRecording, isBusy: model.isBusy) {
-                    recordingDashboard
-                } else {
-                    captureMode
-                    configuration
-                }
-                Divider()
-                footer
-            }
-            .frame(width: 528)
-
-            if let previewModel = cameraPreview.model {
-                InlineCameraPreviewPanel(
-                    cameraName: model.selectedCamera?.name ?? "camera",
-                    model: previewModel
-                )
-                .frame(width: 640)
-                .frame(maxHeight: .infinity)
-            }
-        }
-        .padding(26)
+        workspace
+        .frame(minHeight: 260)
         .task {
             await model.load()
         }
@@ -138,6 +114,71 @@ struct RecordItView: View {
         }
     }
 
+    @ViewBuilder
+    private var workspace: some View {
+        if model.mode.capturesCamera {
+            HSplitView {
+                CameraCanvas(
+                    source: cameraCanvasSource(
+                        showsPreview: preferences.showsCameraPreview,
+                        hasCamera: model.selectedCamera != nil,
+                        hasRecordingPreview: model.recordingCameraPreview != nil,
+                        isChangingCapture: isChangingRecording || model.isBusy || model.isRecording
+                    ),
+                    previewModel: cameraPreview.model,
+                    recordingLayer: model.recordingCameraPreview
+                )
+                .frame(minWidth: 200, idealWidth: 720, maxWidth: .infinity, maxHeight: .infinity)
+
+                sidebar
+                    .frame(minWidth: 390, idealWidth: 420, maxWidth: 540, maxHeight: .infinity)
+            }
+        } else {
+            sidebar
+                .frame(minWidth: 390, idealWidth: 500, maxWidth: 540)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var sidebar: some View {
+        let showDashboard = shouldShowRecordingDashboard(isRecording: model.isRecording, isBusy: model.isBusy)
+        return VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if showDashboard {
+                        recordingDashboard
+                    } else {
+                        VStack(alignment: .leading, spacing: 18) {
+                            captureMode
+                            configuration
+                            if let previewModel = cameraPreview.model, preferences.showsCameraPreview {
+                                CameraFocusControlsView(model: previewModel)
+                            }
+                        }
+                        .disabled(isChangingRecording)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
+            }
+            .id(showDashboard)
+
+            Divider()
+
+            footer
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
     private var header: some View {
         HStack(spacing: 14) {
             ZStack {
@@ -155,30 +196,31 @@ struct RecordItView: View {
                     .foregroundStyle(.white)
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Record It")
-                    .font(.system(size: 25, weight: .bold, design: .rounded))
-                Text("Native screen, camera, and audio capture")
-                    .foregroundStyle(.secondary)
-            }
+            Text("Record It")
+                .font(.system(size: 23, weight: .bold, design: .rounded))
             Spacer()
+            if model.mode.capturesCamera {
+                Button(preferences.showsCameraPreview ? "Hide Preview" : "Show Preview") {
+                    preferences.showsCameraPreview.toggle()
+                }
+                .disabled(cameraPreviewButtonIsDisabled(
+                    hasSelectedCamera: model.selectedCamera != nil,
+                    isRecording: model.isRecording,
+                    isBusy: model.isBusy || isChangingRecording
+                ))
+            }
         }
     }
 
     private var captureMode: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("RECORD")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Picker("Record", selection: $model.mode) {
-                ForEach(RecordingMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
+        Picker("Record", selection: $model.mode) {
+            ForEach(RecordingMode.allCases) { mode in
+                Text(mode.displayName).tag(mode)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(model.isRecording || model.isBusy)
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(model.isRecording || model.isBusy)
     }
 
     private var recordingDashboard: some View {
@@ -629,24 +671,13 @@ struct RecordItView: View {
 
     private var cameraPicker: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 10) {
-                Picker("Camera", selection: $model.selectedCameraID) {
-                    ForEach(model.cameras) { camera in
-                        Text("\(camera.name)  ·  \(camera.resolutionLabel)").tag(camera.id)
-                    }
+            Picker("Camera", selection: $model.selectedCameraID) {
+                ForEach(model.cameras) { camera in
+                    Text("\(camera.name)  ·  \(camera.resolutionLabel)").tag(camera.id)
                 }
-                .labelsHidden()
-                .disabled(model.isRecording || model.isBusy)
-
-                Button(preferences.showsCameraPreview ? "Hide Preview" : "Preview") {
-                    preferences.showsCameraPreview.toggle()
-                }
-                .disabled(cameraPreviewButtonIsDisabled(
-                    hasSelectedCamera: model.selectedCamera != nil,
-                    isRecording: model.isRecording,
-                    isBusy: model.isBusy
-                ))
             }
+            .labelsHidden()
+            .disabled(model.isRecording || model.isBusy)
 
             if let camera = model.selectedCamera {
                 HStack(spacing: 5) {
@@ -685,78 +716,74 @@ struct RecordItView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(model.isRecording ? Color.red : Color.secondary.opacity(0.45))
                     .frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.statusMessage)
-                        .font(.subheadline.weight(.medium))
-                    if let startedAt = model.recordingStartedAt {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text(elapsedTime(from: startedAt, to: context.date))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                Text(model.statusMessage)
+                    .font(.subheadline.weight(.medium))
             }
-
-            Spacer()
-
-            // Stays enabled while recording: opening the prompter mid-take
-            // doesn't touch the capture pipeline.
-            Button {
-                Task {
-                    if let message = await teleprompter.open() {
-                        model.presentedError = message
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if teleprompter.isOpening {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "text.alignleft")
-                    }
-                    Text("Teleprompter")
-                }
+            HStack(spacing: 10) {
+                Spacer()
+                teleprompterButton
+                recordingButton
             }
-            .controlSize(.large)
-            .disabled(teleprompter.isOpening)
-            .help("Open Telemprompit")
-
-            Button {
-                isChangingRecording = true
-                Task {
-                    defer { isChangingRecording = false }
-                    // The preview and the recorder can't both hold the camera,
-                    // so starting a take puts the preview away first. It
-                    // comes back by itself once the take has finished.
-                    await cameraPreview.hide()
-                    await model.toggleRecording()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    if isChangingRecording {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: model.isRecording ? "stop.fill" : "record.circle")
-                    }
-                    Text(model.isRecording ? "Stop Recording" : "Start Recording")
-                }
-                .frame(minWidth: 130)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(model.isRecording ? .red : .accentColor)
-            .controlSize(.large)
-            .disabled(isChangingRecording || recordButtonIsDisabled(
-                canRecord: model.canRecord,
-                isRecording: model.isRecording,
-                isBusy: model.isBusy
-            ))
         }
+    }
+
+    private var teleprompterButton: some View {
+        // Stays enabled while recording: opening the prompter mid-take
+        // doesn't touch the capture pipeline.
+        Button {
+            Task {
+                if let message = await teleprompter.open() {
+                    model.presentedError = message
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if teleprompter.isOpening {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "text.alignleft")
+                }
+                Text("Teleprompter")
+            }
+        }
+        .controlSize(.large)
+        .disabled(teleprompter.isOpening)
+        .help("Open Telemprompit")
+    }
+
+    private var recordingButton: some View {
+        Button {
+            isChangingRecording = true
+            Task {
+                defer { isChangingRecording = false }
+                // Release the idle session before the recorder opens the camera.
+                if !model.isRecording { await cameraPreview.hide() }
+                await model.toggleRecording()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if isChangingRecording {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: model.isRecording ? "stop.fill" : "record.circle")
+                }
+                Text(model.isRecording ? "Stop Recording" : "Start Recording")
+            }
+            .frame(minWidth: 130)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(model.isRecording ? .red : .accentColor)
+        .controlSize(.large)
+        .disabled(isChangingRecording || recordButtonIsDisabled(
+            canRecord: model.canRecord,
+            isRecording: model.isRecording,
+            isBusy: model.isBusy
+        ))
     }
 
     private var previewCameraID: String? {
@@ -765,7 +792,7 @@ struct RecordItView: View {
             capturesCamera: model.mode.capturesCamera,
             selectedCameraID: model.selectedCamera?.id,
             isRecording: model.isRecording,
-            isBusy: model.isBusy
+            isBusy: model.isBusy || isChangingRecording
         )
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import CoreMedia
 import Foundation
@@ -58,6 +59,7 @@ final class RecordingViewModel: ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var isBusy = false
     @Published private(set) var recordingStartedAt: Date?
+    @Published private(set) var recordingCameraPreview: AVCaptureVideoPreviewLayer?
     @Published private(set) var statusMessage = "Loading devices…"
     @Published private(set) var recordingTelemetry: [CaptureSource: RecordingTelemetry] = [:]
     @Published var presentedError: String?
@@ -310,6 +312,7 @@ final class RecordingViewModel: ObservableObject {
                 baseName: outputBaseName
             )
             var recorders: [any CaptureRecording] = []
+            var cameraRecorder: CameraRecorder?
             let cameraFocus = mode.capturesCamera
                 ? selectedCamera.flatMap { preferences.cameraFocus(for: $0.id) }
                 : nil
@@ -377,27 +380,28 @@ final class RecordingViewModel: ObservableObject {
                 else {
                     throw RecordItError.message("Choose a camera before recording.")
                 }
-                recorders.append(
-                    CameraRecorder(
-                        camera: camera,
-                        microphone: selectedMicrophone,
-                        outputURL: outputURL,
-                        encoderConfiguration: encoderConfiguration,
-                        startGate: startGate,
-                        cameraDelay: CMTime(value: CMTimeValue(preferences.cameraDelayMilliseconds), timescale: 1000),
-                        focus: cameraFocus,
-                        onProblem: { [weak self] error in
-                            Task { @MainActor [weak self] in
-                                self?.handleCaptureProblem(error, source: .camera)
-                            }
-                        },
-                        onTelemetry: { [weak self] telemetry in
-                            Task { @MainActor [weak self] in
-                                self?.recordingTelemetry[.camera] = telemetry
-                            }
+                let recorder = CameraRecorder(
+                    camera: camera,
+                    microphone: selectedMicrophone,
+                    outputURL: outputURL,
+                    encoderConfiguration: encoderConfiguration,
+                    startGate: startGate,
+                    cameraDelay: CMTime(value: CMTimeValue(preferences.cameraDelayMilliseconds), timescale: 1000),
+                    focus: cameraFocus,
+                    showsPreview: preferences.showsCameraPreview,
+                    onProblem: { [weak self] error in
+                        Task { @MainActor [weak self] in
+                            self?.handleCaptureProblem(error, source: .camera)
                         }
-                    )
+                    },
+                    onTelemetry: { [weak self] telemetry in
+                        Task { @MainActor [weak self] in
+                            self?.recordingTelemetry[.camera] = telemetry
+                        }
+                    }
                 )
+                recorders.append(recorder)
+                cameraRecorder = recorder
             }
             if mode.capturesAudio {
                 guard let audioDevice = selectedMicrophone, let outputURL = outputs[.audio] else {
@@ -430,6 +434,7 @@ final class RecordingViewModel: ObservableObject {
                 throw error
             }
             activeSession = session
+            recordingCameraPreview = cameraRecorder?.previewLayer
             activeOutputURLs = Array(outputs.values)
             activeTakeName = outputBaseName
             activeOutputDirectory = outputDirectory
@@ -453,6 +458,7 @@ final class RecordingViewModel: ObservableObject {
     func stopRecording(revealInFinder: Bool = true) async {
         guard let activeSession else { return }
         isBusy = true
+        recordingCameraPreview = nil
         statusMessage = "Finishing files…"
         diskSpaceMonitor?.cancel()
         diskSpaceMonitor = nil

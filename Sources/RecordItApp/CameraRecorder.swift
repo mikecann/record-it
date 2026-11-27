@@ -12,6 +12,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let focus: CameraFocusSetting?
     private let onProblem: (@Sendable (Error) -> Void)?
     private let onTelemetry: (@Sendable (RecordingTelemetry) -> Void)?
+    let previewLayer: AVCaptureVideoPreviewLayer?
     private let captureSession = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
@@ -57,6 +58,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         startGate: RecordingStartGate? = nil,
         cameraDelay: CMTime = .zero,
         focus: CameraFocusSetting? = nil,
+        showsPreview: Bool = false,
         onProblem: (@Sendable (Error) -> Void)? = nil,
         onTelemetry: (@Sendable (RecordingTelemetry) -> Void)? = nil
     ) {
@@ -67,6 +69,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         self.startGate = startGate
         self.cameraDelay = cameraDelay
         self.focus = focus
+        previewLayer = showsPreview ? AVCaptureVideoPreviewLayer() : nil
         self.onProblem = onProblem
         self.onTelemetry = onTelemetry
     }
@@ -83,6 +86,8 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             sessionQueue.async { [self] in
                 do {
                     try configureSession()
+                    // Connect the monitor before starting capture. The view only lays out the layer.
+                    previewLayer?.session = captureSession
                     try coreAudioHealthMonitor?.start()
                     sessionFailureMonitor.start()
                     captureSession.startRunning()
@@ -117,6 +122,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                     sessionFailureMonitor.stop()
                     coreAudioHealthMonitor?.stop()
                     if captureSession.isRunning { captureSession.stopRunning() }
+                    previewLayer?.session = nil
                     releaseDeviceConfigurationLock()
                     continuation.resume(throwing: error)
                 }
@@ -137,6 +143,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 if captureSession.isRunning {
                     captureSession.stopRunning()
                 }
+                previewLayer?.session = nil
                 releaseDeviceConfigurationLock()
                 continuation.resume()
             }
