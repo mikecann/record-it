@@ -7,6 +7,7 @@ protocol CameraPreviewSessionControlling: AnyObject {
 
     func start(cameraID: String) async throws
     func stop() async
+    func focus(cameraID: String, setting: CameraFocusSetting?) async throws -> CameraFocusState?
 }
 
 enum CameraPreviewState: Equatable {
@@ -20,16 +21,24 @@ enum CameraPreviewState: Equatable {
 @MainActor
 final class CameraPreviewModel: ObservableObject {
     @Published private(set) var state: CameraPreviewState = .idle
+    @Published private(set) var focus: CameraFocusState?
+    @Published private(set) var pendingFocus: CameraFocusSetting?
+    @Published private(set) var focusError: String?
 
     let cameraID: String
     private let controller: any CameraPreviewSessionControlling
+    private let preferences: RecordingPreferences
     private var stopRequested = false
+    private var requestedFocus: CameraFocusSetting?
+    private var focusTask: Task<Void, Never>?
 
     init(
         cameraID: String,
+        preferences: RecordingPreferences = RecordingPreferences(),
         controller: any CameraPreviewSessionControlling = SystemCameraPreviewSessionController()
     ) {
         self.cameraID = cameraID
+        self.preferences = preferences
         self.controller = controller
     }
 
@@ -48,6 +57,7 @@ final class CameraPreviewModel: ObservableObject {
                 return
             }
             state = .running
+            await loadFocus()
         } catch {
             state = stopRequested || Task.isCancelled
                 ? .idle
@@ -59,8 +69,48 @@ final class CameraPreviewModel: ObservableObject {
         guard state != .idle, state != .stopping else { return }
         stopRequested = true
         state = .stopping
+        await focusTask?.value
         await controller.stop()
         state = .idle
+    }
+
+    func setFocus(_ setting: CameraFocusSetting) {
+        guard state == .running, let focus, setting != (pendingFocus ?? focus.setting) else { return }
+        pendingFocus = setting
+        requestedFocus = setting
+        guard focusTask == nil else { return }
+        focusTask = Task { await applyRequestedFocus() }
+    }
+
+    private func loadFocus() async {
+        focusError = nil
+        do {
+            focus = try await controller.focus(cameraID: cameraID, setting: preferences.cameraFocus(for: cameraID))
+        } catch {
+            focusError = "Couldn’t load camera focus. \(error.localizedDescription)"
+            focus = try? await controller.focus(cameraID: cameraID, setting: nil)
+        }
+    }
+
+    private func applyRequestedFocus() async {
+        defer {
+            focusTask = nil
+            pendingFocus = nil
+        }
+        while let setting = requestedFocus {
+            requestedFocus = nil
+            do {
+                guard let updated = try await controller.focus(cameraID: cameraID, setting: setting) else {
+                    throw RecordItError.message("The camera is no longer available.")
+                }
+                focus = updated
+                preferences.setCameraFocus(updated.setting, for: cameraID)
+                focusError = nil
+            } catch {
+                focusError = "Couldn’t change camera focus. \(error.localizedDescription)"
+                focus = (try? await controller.focus(cameraID: cameraID, setting: nil)) ?? focus
+            }
+        }
     }
 }
 
@@ -120,6 +170,18 @@ final class SystemCameraPreviewSessionController: CameraPreviewSessionControllin
                 }
                 releaseDeviceConfigurationLock()
                 continuation.resume()
+            }
+        }
+    }
+
+    func focus(cameraID: String, setting: CameraFocusSetting?) async throws -> CameraFocusState? {
+        try await withCheckedThrowingContinuation { continuation in
+            sessionQueue.async {
+                continuation.resume(with: Result {
+                    guard let controls = try KiyoFocusControls.open(cameraID: cameraID) else { return nil }
+                    if let setting { return try controls.apply(setting) }
+                    return try controls.state()
+                })
             }
         }
     }
@@ -192,15 +254,18 @@ final class InlineCameraPreviewController: ObservableObject {
     @Published private(set) var model: CameraPreviewModel?
 
     private let makeSessionController: @MainActor () -> any CameraPreviewSessionControlling
+    private let preferences: RecordingPreferences
     // Show and hide run one at a time. A new camera session must not start
     // while the previous one still holds the device's configuration lock.
     private var lastTransition: Task<Void, Never>?
 
     init(
+        preferences: RecordingPreferences = RecordingPreferences(),
         makeSessionController: @escaping @MainActor () -> any CameraPreviewSessionControlling = {
             SystemCameraPreviewSessionController()
         }
     ) {
+        self.preferences = preferences
         self.makeSessionController = makeSessionController
     }
 
@@ -210,7 +275,9 @@ final class InlineCameraPreviewController: ObservableObject {
         await runAfterPreviousTransition { [self] in
             guard model?.cameraID != cameraID else { return }
             await stopCurrentPreview()
-            let model = CameraPreviewModel(cameraID: cameraID, controller: makeSessionController())
+            let model = CameraPreviewModel(
+                cameraID: cameraID, preferences: preferences, controller: makeSessionController()
+            )
             self.model = model
             await model.start()
         }
@@ -287,6 +354,38 @@ struct InlineCameraPreviewPanel: View {
                     .foregroundStyle(.secondary)
             }
             .font(.caption)
+
+            if model.state == .running, let focus = model.focus {
+                focusControls(focus)
+            }
+            if let error = model.focusError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func focusControls(_ focus: CameraFocusState) -> some View {
+        let isAutomatic = (model.pendingFocus ?? focus.setting).isAutomatic
+        return HStack(spacing: 12) {
+            Toggle("Autofocus", isOn: Binding(
+                get: { isAutomatic },
+                set: { model.setFocus($0 ? .automatic : .manual(focus.position)) }
+            ))
+            .toggleStyle(.checkbox)
+            .disabled(model.pendingFocus != nil)
+
+            Slider(value: Binding(
+                get: {
+                    if case .manual(let position) = model.pendingFocus { return Double(position) }
+                    return Double(focus.position)
+                },
+                set: { model.setFocus(.manual(Int($0))) }
+            ), in: Double(focus.range.lowerBound)...Double(focus.range.upperBound), step: 1) {
+                Text("Focus")
+            }
+            .disabled(isAutomatic)
         }
     }
 

@@ -58,6 +58,8 @@ Choose **Screen**, **Camera**, **Both**, or **Audio**, select the devices and
 output project, then start recording. For screen capture you can choose a whole
 display or one window. Stop the take to finalize the files and reveal them in
 Finder. The camera shows beside the settings so you can check framing before a take.
+With a Razer Kiyo Pro Ultra, turn off **Autofocus** under the preview and drag
+the **Focus** slider. Record It remembers the setting and uses it for recording.
 
 I have a few defaults for my setup: projects under `~/dev/convex/convex-videos`,
 a `PA27JCV` display and a `Yeti` microphone. Choose your own devices in the app;

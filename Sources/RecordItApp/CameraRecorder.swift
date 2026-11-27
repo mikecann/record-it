@@ -9,6 +9,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let encoderConfiguration: EncoderConfiguration
     private let startGate: RecordingStartGate?
     private let cameraDelay: CMTime
+    private let focus: CameraFocusSetting?
     private let onProblem: (@Sendable (Error) -> Void)?
     private let onTelemetry: (@Sendable (RecordingTelemetry) -> Void)?
     private let captureSession = AVCaptureSession()
@@ -55,6 +56,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         encoderConfiguration: EncoderConfiguration,
         startGate: RecordingStartGate? = nil,
         cameraDelay: CMTime = .zero,
+        focus: CameraFocusSetting? = nil,
         onProblem: (@Sendable (Error) -> Void)? = nil,
         onTelemetry: (@Sendable (RecordingTelemetry) -> Void)? = nil
     ) {
@@ -64,6 +66,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         self.encoderConfiguration = encoderConfiguration
         self.startGate = startGate
         self.cameraDelay = cameraDelay
+        self.focus = focus
         self.onProblem = onProblem
         self.onTelemetry = onTelemetry
     }
@@ -83,6 +86,16 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                     try coreAudioHealthMonitor?.start()
                     sessionFailureMonitor.start()
                     captureSession.startRunning()
+                    if let focus {
+                        do {
+                            guard let controls = try KiyoFocusControls.open(cameraID: camera.id) else {
+                                throw RecordItError.message("The selected camera has no focus controls.")
+                            }
+                            _ = try controls.apply(focus)
+                        } catch {
+                            throw RecordItError.message("Couldn’t set camera focus for recording. \(error.localizedDescription)")
+                        }
+                    }
                     startHealthMonitor()
                     RecordingDiagnostics.shared.log(
                         "camera.start device=\(camera.name) output=\(camera.width)x\(camera.height) "
@@ -103,6 +116,7 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 } catch {
                     sessionFailureMonitor.stop()
                     coreAudioHealthMonitor?.stop()
+                    if captureSession.isRunning { captureSession.stopRunning() }
                     releaseDeviceConfigurationLock()
                     continuation.resume(throwing: error)
                 }

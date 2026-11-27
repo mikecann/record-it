@@ -44,14 +44,16 @@ struct RecordItApplication: App {
 struct RecordItView: View {
     @ObservedObject var model: RecordingViewModel
     @ObservedObject private var preferences: RecordingPreferences
-    @StateObject private var cameraPreview = InlineCameraPreviewController()
+    @StateObject private var cameraPreview: InlineCameraPreviewController
     @StateObject private var teleprompter = TeleprompterLauncher()
     @State private var showingEncoderSettings = false
     @State private var showingNewProject = false
+    @State private var isChangingRecording = false
 
     init(model: RecordingViewModel) {
         self.model = model
         preferences = model.preferences
+        _cameraPreview = StateObject(wrappedValue: InlineCameraPreviewController(preferences: model.preferences))
     }
 
     var body: some View {
@@ -726,7 +728,9 @@ struct RecordItView: View {
             .help("Open Telemprompit")
 
             Button {
+                isChangingRecording = true
                 Task {
+                    defer { isChangingRecording = false }
                     // The preview and the recorder can't both hold the camera,
                     // so starting a take puts the preview away first. It
                     // comes back by itself once the take has finished.
@@ -735,7 +739,11 @@ struct RecordItView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: model.isRecording ? "stop.fill" : "record.circle")
+                    if isChangingRecording {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: model.isRecording ? "stop.fill" : "record.circle")
+                    }
                     Text(model.isRecording ? "Stop Recording" : "Start Recording")
                 }
                 .frame(minWidth: 130)
@@ -743,7 +751,7 @@ struct RecordItView: View {
             .buttonStyle(.borderedProminent)
             .tint(model.isRecording ? .red : .accentColor)
             .controlSize(.large)
-            .disabled(recordButtonIsDisabled(
+            .disabled(isChangingRecording || recordButtonIsDisabled(
                 canRecord: model.canRecord,
                 isRecording: model.isRecording,
                 isBusy: model.isBusy

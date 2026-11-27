@@ -13,8 +13,10 @@ final class RecordingPreferences: ObservableObject {
         static let screenQuality = "screenQuality"
         static let cameraDelayMilliseconds = "cameraDelayMilliseconds"
         static let showsCameraPreview = "showsCameraPreview"
+        static let cameraFocus = "cameraFocus"
     }
 
+    private static let automaticFocusValue = -1
     private let defaults: UserDefaults
 
     @Published var recordingMode: RecordingMode {
@@ -118,6 +120,22 @@ final class RecordingPreferences: ObservableObject {
         } else {
             openFinderAfterRecording = defaults.bool(forKey: Key.openFinderAfterRecording)
         }
+    }
+
+    func cameraFocus(for cameraID: String) -> CameraFocusSetting? {
+        guard let value = defaults.dictionary(forKey: Key.cameraFocus)?[cameraID] as? Int else { return nil }
+        return value == Self.automaticFocusValue ? .automatic : .manual(value)
+    }
+
+    func setCameraFocus(_ setting: CameraFocusSetting, for cameraID: String) {
+        let value: Int
+        switch setting {
+        case .automatic: value = Self.automaticFocusValue
+        case .manual(let position): value = position
+        }
+        var settings = defaults.dictionary(forKey: Key.cameraFocus) ?? [:]
+        settings[cameraID] = value
+        defaults.set(settings, forKey: Key.cameraFocus)
     }
 
     func reconcileEncoderSelection(in encoders: [HardwareVideoEncoder]) {

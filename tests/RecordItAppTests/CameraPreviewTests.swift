@@ -145,6 +145,49 @@ final class CameraPreviewTests: XCTestCase {
 
         XCTAssertEqual(model.state, .failed("Camera unavailable"))
     }
+
+    func testPreviewRestoresFocusAndFinishesTheLatestChangeBeforeRecordingCanStart() async throws {
+        let suite = "RecordIt.CameraPreviewTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = RecordingPreferences(defaults: defaults)
+        preferences.setCameraFocus(.manual(180), for: "razer")
+        let controller = FakeCameraPreviewSessionController()
+        controller.focusState = CameraFocusState(isAutomatic: true, position: 118, range: 1...450)
+        let model = CameraPreviewModel(cameraID: "razer", preferences: preferences, controller: controller)
+
+        await model.start()
+        XCTAssertEqual(model.focus?.setting, .manual(180))
+
+        model.setFocus(.manual(200))
+        model.setFocus(.manual(210))
+        XCTAssertEqual(model.pendingFocus, .manual(210))
+        await model.stop()
+
+        XCTAssertEqual(controller.focusSettings, [.manual(180), .manual(210)])
+        XCTAssertEqual(controller.focusAtStop, .manual(210))
+        XCTAssertEqual(preferences.cameraFocus(for: "razer"), .manual(210))
+        XCTAssertNil(model.pendingFocus)
+    }
+
+    func testPreviewCanKeepRunningWhenRestoringFocusFails() async throws {
+        let suite = "RecordIt.CameraPreviewTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = RecordingPreferences(defaults: defaults)
+        preferences.setCameraFocus(.manual(180), for: "razer")
+        let controller = FakeCameraPreviewSessionController()
+        controller.focusState = CameraFocusState(isAutomatic: true, position: 118, range: 1...450)
+        controller.focusWriteError = RecordItError.message("Focus unavailable")
+        let model = CameraPreviewModel(cameraID: "razer", preferences: preferences, controller: controller)
+
+        await model.start()
+
+        XCTAssertEqual(model.state, .running)
+        XCTAssertEqual(model.focus?.setting, .automatic)
+        XCTAssertNotNil(model.focusError)
+        XCTAssertEqual(preferences.cameraFocus(for: "razer"), .manual(180))
+    }
 }
 
 @MainActor
@@ -163,6 +206,10 @@ private final class FakeCameraPreviewSessionController: CameraPreviewSessionCont
     var startedCameraIDs: [String] = []
     var stopCallCount = 0
     var startError: Error?
+    var focusState: CameraFocusState?
+    var focusWriteError: Error?
+    var focusSettings: [CameraFocusSetting] = []
+    var focusAtStop: CameraFocusSetting?
 
     func start(cameraID: String) async throws {
         startedCameraIDs.append(cameraID)
@@ -171,5 +218,20 @@ private final class FakeCameraPreviewSessionController: CameraPreviewSessionCont
 
     func stop() async {
         stopCallCount += 1
+        focusAtStop = focusState?.setting
+    }
+
+    func focus(cameraID: String, setting: CameraFocusSetting?) async throws -> CameraFocusState? {
+        if let setting, let current = focusState {
+            focusSettings.append(setting)
+            if let focusWriteError { throw focusWriteError }
+            switch setting {
+            case .automatic:
+                focusState = CameraFocusState(isAutomatic: true, position: current.position, range: current.range)
+            case .manual(let position):
+                focusState = CameraFocusState(isAutomatic: false, position: position, range: current.range)
+            }
+        }
+        return focusState
     }
 }

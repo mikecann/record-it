@@ -310,7 +310,11 @@ final class RecordingViewModel: ObservableObject {
                 baseName: outputBaseName
             )
             var recorders: [any CaptureRecording] = []
-            let startGate = mode == .both ? RecordingStartGate() : nil
+            let cameraFocus = mode.capturesCamera
+                ? selectedCamera.flatMap { preferences.cameraFocus(for: $0.id) }
+                : nil
+            // Hold the first recorded frames until the camera has applied the saved focus.
+            let startGate = mode == .both || cameraFocus != nil ? RecordingStartGate() : nil
             var recoveryAudio: RecoveryAudioRecording?
 
             if mode.capturesCamera || mode.capturesAudio {
@@ -381,6 +385,7 @@ final class RecordingViewModel: ObservableObject {
                         encoderConfiguration: encoderConfiguration,
                         startGate: startGate,
                         cameraDelay: CMTime(value: CMTimeValue(preferences.cameraDelayMilliseconds), timescale: 1000),
+                        focus: cameraFocus,
                         onProblem: { [weak self] error in
                             Task { @MainActor [weak self] in
                                 self?.handleCaptureProblem(error, source: .camera)
