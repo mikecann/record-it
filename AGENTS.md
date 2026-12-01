@@ -122,6 +122,8 @@ later rebuilds keep the grant.
 - Screen and camera outputs are separate files so neither source is scaled into
   a combined canvas.
 - Quitting while recording finishes the active writers before the app exits.
+  SIGTERM (from `kill.sh`, `restart.sh` and `record-it stop`) quits the same
+  way, and `kill.sh` waits up to 60 s for the app to exit before force quitting.
 - **Teleprompter** beside Start Recording opens Telemprompit
   (`com.mikerosoft.telemprompit`, falling back to `~/Applications/Telemprompit.app`)
   or brings it forward. It stays enabled while recording and touches nothing in

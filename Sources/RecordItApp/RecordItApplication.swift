@@ -4,6 +4,15 @@ import SwiftUI
 @MainActor
 final class RecordItAppDelegate: NSObject, NSApplicationDelegate {
     weak var recordingModel: RecordingViewModel?
+    private var terminationSignal: TerminationSignalBridge?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Quit the normal way on SIGTERM, so a take in progress is finished first.
+        terminationSignal = TerminationSignalBridge {
+            RecordingDiagnostics.shared.log("app.sigterm quitting")
+            NSApp.terminate(nil)
+        }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true

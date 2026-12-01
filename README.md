@@ -240,6 +240,9 @@ Other protections against losing a take:
   A normally stopped file has the standard movie layout.
 - Every recorder is finalized independently, so one failing source can't
   abandon another source's file halfway through finalizing.
+- `record-it stop`, `record-it restart` and `restart.sh` quit Record It the
+  normal way, so a take in progress finishes its files first. They only force
+  quit an app that is still running after a minute.
 - A take name that already exists gets a `-2`, `-3` suffix. Existing files are
   never overwritten.
 - Recording won't start with less than 10 GB free, and an alarm sounds if free
