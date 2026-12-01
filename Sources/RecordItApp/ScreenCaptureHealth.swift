@@ -119,19 +119,22 @@ struct MediaCaptureHealthState {
         repeatedAudioPeriod = repeatedAudioPeriod ?? period
     }
 
+    /// The screen and the camera share the video checks, and the screen's system
+    /// audio shares the audio ones. Every alarm already starts with the source's
+    /// name, so these say video and audio rather than screen or microphone.
     func problem(at time: TimeInterval) -> String? {
         if requiresVideo, !screenIsIdle, time - lastScreenCallbackAt >= Self.stalledMediaTimeout {
-            return "No screen frames were delivered for 10 seconds."
+            return "No video frames were delivered for 10 seconds."
         }
         if consecutiveRejectedFrames >= Self.rejectedSampleLimit {
-            return "The video encoder rejected 60 consecutive screen frames."
+            return "The video encoder rejected 60 frames in a row."
         }
         if requiresAudio,
            time - (lastAudioCallbackAt ?? startedAt) >= Self.stalledMediaTimeout {
             return "No audio samples were delivered for 10 seconds."
         }
         if consecutiveRejectedAudioSamples >= Self.rejectedSampleLimit {
-            return "The audio encoder rejected 60 consecutive microphone samples."
+            return "The audio encoder rejected 60 audio buffers in a row."
         }
         if failsOnDigitalSilence,
            let digitalSilenceStartedAt,

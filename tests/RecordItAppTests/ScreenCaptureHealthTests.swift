@@ -8,8 +8,33 @@ final class ScreenCaptureHealthTests: XCTestCase {
         XCTAssertNil(health.problem(at: 109.9))
         XCTAssertEqual(
             health.problem(at: 110.1),
-            "No screen frames were delivered for 10 seconds."
+            "No video frames were delivered for 10 seconds."
         )
+    }
+
+    /// The camera and the screen's system audio share these checks, and every
+    /// alarm already starts with the source's name, so a message that names a
+    /// source tells the camera it lost "screen frames".
+    func testStallAndEncoderMessagesDoNotNameAnotherSource() {
+        let stalled = MediaCaptureHealthState(startedAt: 100, requiresAudio: true)
+        var rejectingVideo = MediaCaptureHealthState(startedAt: 100)
+        var rejectingAudio = MediaCaptureHealthState(startedAt: 100, requiresVideo: false, requiresAudio: true)
+        for index in 0..<60 {
+            rejectingVideo.recordVideoAppend(accepted: false)
+            rejectingAudio.recordAudioCallback(at: 100 + Double(index) / 100, accepted: false, peakDecibels: -12)
+        }
+
+        let messages = [
+            stalled.problem(at: 110.1),
+            rejectingVideo.problem(at: 101),
+            rejectingAudio.problem(at: 101)
+        ].compactMap { $0 }
+
+        XCTAssertEqual(messages.count, 3)
+        for message in messages {
+            XCTAssertFalse(message.localizedCaseInsensitiveContains("screen"), message)
+            XCTAssertFalse(message.localizedCaseInsensitiveContains("microphone"), message)
+        }
     }
 
     func testAnyScreenCallbackKeepsAStaticCaptureHealthy() {
@@ -67,7 +92,7 @@ final class ScreenCaptureHealthTests: XCTestCase {
         health.recordVideoAppend(accepted: false)
         XCTAssertEqual(
             health.problem(at: 101),
-            "The video encoder rejected 60 consecutive screen frames."
+            "The video encoder rejected 60 frames in a row."
         )
 
         health.recordVideoAppend(accepted: true)
@@ -96,7 +121,7 @@ final class ScreenCaptureHealthTests: XCTestCase {
         health.recordAudioCallback(at: 101, accepted: false, peakDecibels: -12)
         XCTAssertEqual(
             health.problem(at: 101),
-            "The audio encoder rejected 60 consecutive microphone samples."
+            "The audio encoder rejected 60 audio buffers in a row."
         )
 
         health.recordAudioCallback(at: 101.1, accepted: true, peakDecibels: -12)
