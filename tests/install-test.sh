@@ -70,7 +70,8 @@ fi
 # kill.sh must give Record It time to finish a take's files: SIGTERM is its
 # Quit, so kill.sh waits for the app to exit and only force quits one that
 # hangs. A stand-in app plays the part, so no real Record It is ever touched.
-STAND_IN_APP="$TEST_DIR/Stand In.app"
+# Its path has regex characters, which kill.sh must match literally.
+STAND_IN_APP="$TEST_DIR/Stand In (dev)+[1].app"
 STAND_IN_BIN="$STAND_IN_APP/Contents/MacOS/record-it-swift"
 MARKS="$TEST_DIR/marks"
 mkdir -p "$(dirname "$STAND_IN_BIN")"
@@ -106,19 +107,24 @@ start_stand_in() {
 }
 
 stand_in_is_running() {
-  pgrep -f "$STAND_IN_BIN" >/dev/null 2>&1
+  local state
+  state="$(ps -p "$STAND_IN_PID" -o stat= 2>/dev/null || true)"
+  state="${state// /}"
+  [[ -n "$state" && "$state" != Z* ]]
 }
 
 start_stand_in finish
 output="$(RECORD_IT_APP_DIR="$STAND_IN_APP" bash "$REPO_DIR/kill.sh" 2>/dev/null)"
+assert_equal "$output" "Record It stopped."
 if [[ ! -e "$MARKS/finished" ]] || stand_in_is_running; then
   echo "kill.sh returned before Record It had finished quitting." >&2
   exit 1
 fi
-assert_equal "$output" "Record It stopped."
 
 start_stand_in hang
-output="$(RECORD_IT_APP_DIR="$STAND_IN_APP" RECORD_IT_STOP_TIMEOUT=1 bash "$REPO_DIR/kill.sh" 2>&1 || true)"
+status=0
+output="$(RECORD_IT_APP_DIR="$STAND_IN_APP" RECORD_IT_STOP_TIMEOUT=1 bash "$REPO_DIR/kill.sh" 2>&1)" || status=$?
+assert_equal "$status" "0"
 if stand_in_is_running; then
   echo "kill.sh left a Record It that ignored SIGTERM running." >&2
   exit 1
