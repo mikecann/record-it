@@ -69,9 +69,12 @@ final class RecoveryAudioRecording: @unchecked Sendable {
     private let helperURL: URL
     private let readyURL: URL
     private let onProblem: @Sendable (Error) -> Void
+    private let readyTimeout: TimeInterval
     private let process = Process()
     private let stateLock = NSLock()
     private var isStopping = false
+    private var hasLaunched = false
+    private var outputExistedBeforeLaunch = false
     private var pendingDiagnostics = ""
     private var lastDiagnosticLine: String?
 
@@ -79,11 +82,13 @@ final class RecoveryAudioRecording: @unchecked Sendable {
         device: CaptureAudioDevice,
         outputURL: URL,
         helperURL: URL = recoveryAudioHelperURL(),
+        readyTimeout: TimeInterval = 8,
         onProblem: @escaping @Sendable (Error) -> Void
     ) {
         self.device = device
         self.outputURL = outputURL
         self.helperURL = helperURL
+        self.readyTimeout = readyTimeout
         self.onProblem = onProblem
         readyURL = outputURL.appendingPathExtension("ready")
     }
@@ -138,15 +143,20 @@ final class RecoveryAudioRecording: @unchecked Sendable {
             onProblem(RecordItError.message(reason))
         }
 
+        let outputExisted = fileManager.fileExists(atPath: outputURL.path)
         try process.run()
-        // Process inherits the pipe's write end. The parent must close its own
-        // copy or readDataToEndOfFile never sees EOF when the helper crashes.
-        try diagnostics.fileHandleForWriting.close()
+        stateLock.withLock {
+            hasLaunched = true
+            outputExistedBeforeLaunch = outputExisted
+        }
         do {
+            // Process inherits the pipe's write end. The parent must close its own
+            // copy or readDataToEndOfFile never sees EOF when the helper crashes.
+            try diagnostics.fileHandleForWriting.close()
             try await waitUntilReady()
         } catch {
             stateLock.withLock { isStopping = true }
-            if process.isRunning { process.terminate() }
+            await endHelper()
             throw error
         }
         RecordingDiagnostics.shared.log(
@@ -155,7 +165,41 @@ final class RecoveryAudioRecording: @unchecked Sendable {
     }
 
     func stop() async throws {
-        stateLock.withLock { isStopping = true }
+        let launched = stateLock.withLock { () -> Bool in
+            isStopping = true
+            return hasLaunched
+        }
+        // An unlaunched Process raises an exception when its status is read.
+        guard launched else {
+            throw RecordItError.message("The independent recovery-audio helper never started.")
+        }
+        await endHelper()
+        try? FileManager.default.removeItem(at: readyURL)
+        guard FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw RecordItError.message("The independent recovery audio file was not created.")
+        }
+        RecordingDiagnostics.shared.log(
+            "recovery-audio.stop status=\(process.terminationStatus) output=\(outputURL.path)"
+        )
+    }
+
+    /// Stops the helper and deletes its file, for a take that never started.
+    /// The file only holds the setup seconds, and leaving it would push the
+    /// retry onto a `-2` name. A file that was already there is left alone.
+    func discard() async {
+        try? await stop()
+        let createdOutput = stateLock.withLock { hasLaunched && !outputExistedBeforeLaunch }
+        if createdOutput {
+            try? FileManager.default.removeItem(at: outputURL)
+        }
+        RecordingDiagnostics.shared.log(
+            "recovery-audio.discard deleted=\(createdOutput) output=\(outputURL.path)"
+        )
+    }
+
+    /// Asks a launched helper to close its file, and kills it if it is still
+    /// running after the grace period. Returns once it has exited.
+    private func endHelper() async {
         if process.isRunning {
             process.terminate()
             await withCheckedContinuation { continuation in
@@ -178,22 +222,6 @@ final class RecoveryAudioRecording: @unchecked Sendable {
                 }
             }
         }
-        try? FileManager.default.removeItem(at: readyURL)
-        guard FileManager.default.fileExists(atPath: outputURL.path) else {
-            throw RecordItError.message("The independent recovery audio file was not created.")
-        }
-        RecordingDiagnostics.shared.log(
-            "recovery-audio.stop status=\(process.terminationStatus) output=\(outputURL.path)"
-        )
-    }
-
-    /// Stops the helper and deletes its file, for a take that never started.
-    /// The file only holds the setup seconds, and leaving it would push the
-    /// retry onto a `-2` name.
-    func discard() async {
-        try? await stop()
-        try? FileManager.default.removeItem(at: outputURL)
-        RecordingDiagnostics.shared.log("recovery-audio.discard output=\(outputURL.path)")
     }
 
     private func receiveDiagnostics(_ text: String) {
@@ -219,7 +247,7 @@ final class RecoveryAudioRecording: @unchecked Sendable {
     }
 
     private func waitUntilReady() async throws {
-        let deadline = ProcessInfo.processInfo.systemUptime + 8
+        let deadline = ProcessInfo.processInfo.systemUptime + readyTimeout
         while ProcessInfo.processInfo.systemUptime < deadline {
             if FileManager.default.fileExists(atPath: readyURL.path) { return }
             if !process.isRunning {
@@ -231,6 +259,8 @@ final class RecoveryAudioRecording: @unchecked Sendable {
             }
             try await Task.sleep(for: .milliseconds(25))
         }
-        throw RecordItError.message("The independent recovery microphone did not start within 8 seconds.")
+        throw RecordItError.message(
+            "The independent recovery microphone did not start within \(Int(readyTimeout.rounded())) seconds."
+        )
     }
 }

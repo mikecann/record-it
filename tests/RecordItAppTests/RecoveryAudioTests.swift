@@ -184,7 +184,11 @@ final class RecoveryAudioTests: XCTestCase {
 
         let stopped = expectation(description: "stop returned")
         Task {
-            try? await recording.stop()
+            do {
+                try await recording.stop()
+            } catch {
+                XCTFail("stop() threw after force quitting the helper: \(error)")
+            }
             stopped.fulfill()
         }
         let outcome = await XCTWaiter().fulfillment(of: [stopped], timeout: 8)
@@ -230,5 +234,105 @@ final class RecoveryAudioTests: XCTestCase {
             fileManager.fileExists(atPath: recoveryAudioURL(baseName: candidate, directory: directory).path)
         }
         XCTAssertEqual(retryName, "take")
+    }
+
+    func testStopAndDiscardLeaveAlonePreexistingFileWhenTheHelperNeverLaunched() async throws {
+        let directory = try makeTestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outputURL = recoveryAudioURL(baseName: "take", directory: directory)
+        try Data("not ours".utf8).write(to: outputURL)
+        let recording = RecoveryAudioRecording(
+            device: CaptureAudioDevice(id: "backup", name: "Backup Mic"),
+            outputURL: outputURL,
+            helperURL: directory.appendingPathComponent("missing-helper")
+        ) { _ in }
+        do {
+            try await recording.start()
+            XCTFail("start() should fail without a helper.")
+        } catch {}
+
+        await recording.discard()
+        do {
+            try await recording.stop()
+            XCTFail("stop() should report that no backup was recorded.")
+        } catch {}
+
+        XCTAssertEqual(try String(contentsOf: outputURL, encoding: .utf8), "not ours")
+    }
+
+    func testDiscardKeepsAFileThatExistedBeforeTheHelperStarted() async throws {
+        let directory = try makeTestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outputURL = recoveryAudioURL(baseName: "take", directory: directory)
+        try Data("not ours".utf8).write(to: outputURL)
+        let helper = try makeHelper(
+            """
+            #!/bin/sh
+            touch "$2"
+            touch "$4"
+            trap 'exit 0' TERM
+            while true; do sleep 0.1; done
+            """,
+            in: directory
+        )
+        let recording = RecoveryAudioRecording(
+            device: CaptureAudioDevice(id: "backup", name: "Backup Mic"),
+            outputURL: outputURL,
+            helperURL: helper
+        ) { _ in }
+        try await recording.start()
+
+        await recording.discard()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outputURL.path))
+    }
+
+    func testAFailedStartForceQuitsAHelperThatIgnoresSIGTERM() async throws {
+        let directory = try makeTestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pidURL = directory.appendingPathComponent("helper.pid")
+        // Never becomes ready and can't act on SIGTERM, like a helper wedged in Core Audio.
+        let helper = try makeHelper(
+            """
+            #!/bin/sh
+            echo $$ > "\(pidURL.path)"
+            trap '' TERM
+            while true; do sleep 0.1; done
+            """,
+            in: directory
+        )
+        let recording = RecoveryAudioRecording(
+            device: CaptureAudioDevice(id: "backup", name: "Backup Mic"),
+            outputURL: directory.appendingPathComponent("take-backup-audio.caf"),
+            helperURL: helper,
+            readyTimeout: 0.5
+        ) { _ in }
+
+        do {
+            try await recording.start()
+            XCTFail("start() should time out waiting for the helper.")
+        } catch {}
+
+        let pid = try XCTUnwrap(Int32(
+            String(contentsOf: pidURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        ))
+        if kill(pid, 0) == 0 {
+            kill(pid, SIGKILL)
+            XCTFail("start() left a helper that ignores SIGTERM running.")
+        }
+    }
+
+    private func makeTestDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("record-it-helper-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func makeHelper(_ script: String, in directory: URL) throws -> URL {
+        let helper = directory.appendingPathComponent("fake-helper.sh")
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        return helper
     }
 }
