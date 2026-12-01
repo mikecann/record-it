@@ -154,4 +154,48 @@ final class RecoveryAudioTests: XCTestCase {
         await fulfillment(of: [problem], timeout: 3)
         try await recording.stop()
     }
+
+    func testStopForceQuitsAHelperThatIgnoresSIGTERM() async throws {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("record-it-helper-tests-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: directory) }
+        let pidURL = directory.appendingPathComponent("helper.pid")
+        // Stands in for a helper wedged in Core Audio, which can't act on SIGTERM.
+        let helper = directory.appendingPathComponent("stuck-helper.sh")
+        let script = """
+        #!/bin/sh
+        echo $$ > "\(pidURL.path)"
+        trap '' TERM
+        touch "$2"
+        touch "$4"
+        while true; do sleep 0.1; done
+        """
+        try Data(script.utf8).write(to: helper)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+
+        let recording = RecoveryAudioRecording(
+            device: CaptureAudioDevice(id: "backup", name: "Backup Mic"),
+            outputURL: directory.appendingPathComponent("take-backup-audio.caf"),
+            helperURL: helper
+        ) { _ in }
+        try await recording.start()
+
+        let stopped = expectation(description: "stop returned")
+        Task {
+            try? await recording.stop()
+            stopped.fulfill()
+        }
+        let outcome = await XCTWaiter().fulfillment(of: [stopped], timeout: 8)
+        if outcome != .completed {
+            // Don't leave the stuck stand-in running after a failure.
+            if let pid = try? String(contentsOf: pidURL, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               let pid = Int32(pid) {
+                kill(pid, SIGKILL)
+            }
+            XCTFail("stop() is still waiting for a recovery helper that ignores SIGTERM.")
+        }
+    }
 }

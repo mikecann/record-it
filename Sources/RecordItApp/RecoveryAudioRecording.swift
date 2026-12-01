@@ -6,6 +6,10 @@ let recoveryAudioProblemPrefix = "problem:"
 
 let recoveryAudioRetention: TimeInterval = 14 * 24 * 60 * 60
 
+/// How long the helper gets to close its file after SIGTERM before it's killed.
+/// A healthy helper exits within about a tenth of a second.
+let recoveryHelperExitGracePeriod: TimeInterval = 3
+
 func recoveryAudioDirectory(
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
 ) -> URL {
@@ -156,6 +160,19 @@ final class RecoveryAudioRecording: @unchecked Sendable {
             process.terminate()
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async { [process] in
+                    // A helper stuck in Core Audio can't act on SIGTERM, and
+                    // waiting for it forever would hang Start, Stop and Quit.
+                    let deadline = ProcessInfo.processInfo.systemUptime + recoveryHelperExitGracePeriod
+                    while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
+                        Thread.sleep(forTimeInterval: 0.025)
+                    }
+                    if process.isRunning {
+                        RecordingDiagnostics.shared.log(
+                            "recovery-audio.kill pid=\(process.processIdentifier) "
+                                + "reason=still running \(Int(recoveryHelperExitGracePeriod))s after SIGTERM"
+                        )
+                        kill(process.processIdentifier, SIGKILL)
+                    }
                     process.waitUntilExit()
                     continuation.resume()
                 }
