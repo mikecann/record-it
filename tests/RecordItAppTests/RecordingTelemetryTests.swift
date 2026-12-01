@@ -64,6 +64,35 @@ final class RecordingTelemetryTests: XCTestCase {
         XCTAssertEqual(failed.healthMessage, "Video encoder is not accepting frames")
     }
 
+    /// Once a writer has failed nothing more reaches its file, so the card has
+    /// to say so even when an earlier problem is still being reported.
+    func testAStoppedWriterIsShownEvenWhileAProblemIsReported() {
+        for (source, expected) in [
+            (CaptureSource.audio, "The audio writer has stopped"),
+            (CaptureSource.camera, "The movie writer has stopped")
+        ] {
+            let telemetry = RecordingTelemetry(
+                source: source,
+                outputURL: URL(fileURLWithPath: "/tmp/demo.mov"),
+                width: 3840,
+                height: 2160,
+                codecName: "HEVC",
+                videoSamplesWritten: 100,
+                audioSamplesWritten: 200,
+                mediaDuration: 12,
+                fileSizeBytes: 1_000,
+                lastVideoActivityAt: 100,
+                consecutiveRejectedVideoSamples: 0,
+                writerStatus: .failed,
+                now: 100.5,
+                failureMessage: "The selected input changed its audio format while recording."
+            )
+
+            XCTAssertEqual(telemetry.health, .failed)
+            XCTAssertEqual(telemetry.healthMessage, expected)
+        }
+    }
+
     func testRecordingModeReplacesConfigurationWithTheLiveDashboard() {
         XCTAssertFalse(shouldShowRecordingDashboard(isRecording: false, isBusy: false))
         XCTAssertTrue(shouldShowRecordingDashboard(isRecording: true, isBusy: false))

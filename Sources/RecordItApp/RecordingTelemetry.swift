@@ -86,12 +86,14 @@ struct RecordingTelemetry: Identifiable, Equatable, Sendable {
         self.writerStatus = writerStatus
         self.audioWaveformLevels = audioWaveformLevels
 
-        if let failureMessage {
-            health = .failed
-            healthMessage = failureMessage
-        } else if writerStatus == .failed || writerStatus == .cancelled {
+        // A stopped writer comes first: nothing more reaches the file, and an
+        // earlier problem's message would otherwise hide that.
+        if writerStatus == .failed || writerStatus == .cancelled {
             health = .failed
             healthMessage = source == .audio ? "The audio writer has stopped" : "The movie writer has stopped"
+        } else if let failureMessage {
+            health = .failed
+            healthMessage = failureMessage
         } else if source == .audio {
             if let lastVideoActivityAt, now - lastVideoActivityAt >= 10 {
                 health = .failed
