@@ -38,6 +38,24 @@ final class RecordingViewModelTests: XCTestCase {
         XCTAssertTrue(report.contains("00:12:34  Camera: Mic muted"))
     }
 
+    /// A source whose writer has failed has stopped, so the alarm mustn't
+    /// promise that every source is still being written.
+    func testProblemAlertDoesNotPromiseEverySourceIsStillWriting() {
+        let problem = CaptureProblem(
+            sourceName: "Audio",
+            message: "The audio encoder rejected 60 audio buffers in a row.",
+            takeTime: 754.6,
+            soundsAlarm: true
+        )
+
+        XCTAssertEqual(
+            captureProblemAlertMessage(problem),
+            "Audio at 00:12:34 into the take: The audio encoder rejected 60 audio buffers in a row.\n\n"
+                + "Stop if this take is ruined, or keep going and fix it in the edit. "
+                + "The time is saved next to the files."
+        )
+    }
+
     func testViewModelRestoresTheLastSelectedRecordingMode() {
         let suiteName = "record-it-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

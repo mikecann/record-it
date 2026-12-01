@@ -125,6 +125,14 @@ func captureProblemReport(takeName: String, problems: [CaptureProblem]) -> Strin
     return lines.joined(separator: "\n") + "\n"
 }
 
+/// The take keeps recording, but a source whose writer has failed has stopped,
+/// so this mustn't promise that every source is still being written.
+func captureProblemAlertMessage(_ problem: CaptureProblem) -> String {
+    "\(problem.sourceName) at \(problem.timecode) into the take: \(problem.message)\n\n"
+        + "Stop if this take is ruined, or keep going and fix it in the edit. "
+        + "The time is saved next to the files."
+}
+
 let minimumFreeRecordingBytes: Int64 = 10 * 1_000_000_000
 
 func availableRecordingBytes(at directory: URL) -> Int64? {

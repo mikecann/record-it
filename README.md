@@ -227,8 +227,8 @@ repetition, and monitors AVFoundation interruptions, device disconnection,
 Core Audio device-alive state, and sample-rate changes. Ordinary room silence
 never raises a problem.
 
-Problems never stop the take. Every source keeps writing, Record It comes to
-the front, sounds an alarm, and asks whether to **Keep Recording** or **Stop
+Problems never stop the take. Record It keeps recording, comes to the front,
+sounds an alarm, and asks whether to **Keep Recording** or **Stop
 Recording**. The dashboard lists each problem with its time into the take, and
 a `<take>-problems.txt` file listing the same timecodes is saved next to the
 recording so the bad section is easy to find in the edit.

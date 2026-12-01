@@ -109,11 +109,7 @@ struct RecordItView: View {
                 Task { await model.stopRecording() }
             }
         } message: { problem in
-            Text(
-                "\(problem.sourceName) at \(problem.timecode) into the take: \(problem.message)\n\n"
-                    + "Every source is still being written. Stop if this take is ruined, "
-                    + "or keep going and fix it in the edit. The time is saved next to the files."
-            )
+            Text(captureProblemAlertMessage(problem))
         }
         .sheet(isPresented: $showingEncoderSettings) {
             EncoderSettingsView(model: model)
