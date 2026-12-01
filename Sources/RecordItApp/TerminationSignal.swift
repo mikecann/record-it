@@ -7,9 +7,10 @@ import Foundation
 /// queue instead, so it can quit the normal way.
 final class TerminationSignalBridge {
     private let source: DispatchSourceSignal
+    private let previousAction: sig_t?
 
     init(onSignal: @escaping @MainActor () -> Void) {
-        signal(SIGTERM, SIG_IGN)
+        previousAction = signal(SIGTERM, SIG_IGN)
         source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler {
             MainActor.assumeIsolated { onSignal() }
@@ -17,7 +18,10 @@ final class TerminationSignalBridge {
         source.resume()
     }
 
+    /// Child processes inherit an ignored SIGTERM, and a shell can't trap one
+    /// it started with, so put back whatever was there before.
     deinit {
         source.cancel()
+        signal(SIGTERM, previousAction)
     }
 }
