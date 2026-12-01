@@ -198,4 +198,37 @@ final class RecoveryAudioTests: XCTestCase {
             XCTFail("stop() is still waiting for a recovery helper that ignores SIGTERM.")
         }
     }
+
+    func testDiscardingTheBackupOfAFailedStartFreesTheTakeName() async throws {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("record-it-helper-tests-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: directory) }
+        let helper = directory.appendingPathComponent("helper.sh")
+        let script = """
+        #!/bin/sh
+        touch "$2"
+        touch "$4"
+        trap 'exit 0' TERM
+        while true; do sleep 0.1; done
+        """
+        try Data(script.utf8).write(to: helper)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let outputURL = recoveryAudioURL(baseName: "take", directory: directory)
+        let recording = RecoveryAudioRecording(
+            device: CaptureAudioDevice(id: "backup", name: "Backup Mic"),
+            outputURL: outputURL,
+            helperURL: helper
+        ) { _ in }
+        try await recording.start()
+
+        await recording.discard()
+
+        XCTAssertFalse(fileManager.fileExists(atPath: outputURL.path))
+        let retryName = availableRecordingBaseName("take") { candidate in
+            fileManager.fileExists(atPath: recoveryAudioURL(baseName: candidate, directory: directory).path)
+        }
+        XCTAssertEqual(retryName, "take")
+    }
 }

@@ -187,6 +187,15 @@ final class RecoveryAudioRecording: @unchecked Sendable {
         )
     }
 
+    /// Stops the helper and deletes its file, for a take that never started.
+    /// The file only holds the setup seconds, and leaving it would push the
+    /// retry onto a `-2` name.
+    func discard() async {
+        try? await stop()
+        try? FileManager.default.removeItem(at: outputURL)
+        RecordingDiagnostics.shared.log("recovery-audio.discard output=\(outputURL.path)")
+    }
+
     private func receiveDiagnostics(_ text: String) {
         let lines = stateLock.withLock { () -> [String] in
             pendingDiagnostics += text

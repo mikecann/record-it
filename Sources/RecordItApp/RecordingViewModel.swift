@@ -424,7 +424,7 @@ final class RecordingViewModel: ObservableObject {
             do {
                 try await session.start()
             } catch {
-                try? await recoveryAudio?.stop()
+                await recoveryAudio?.discard()
                 activeRecoveryAudio = nil
                 throw error
             }
@@ -440,7 +440,7 @@ final class RecordingViewModel: ObservableObject {
         } catch {
             activeSession = nil
             if let activeRecoveryAudio {
-                try? await activeRecoveryAudio.stop()
+                await activeRecoveryAudio.discard()
                 self.activeRecoveryAudio = nil
             }
             activeOutputURLs = []
